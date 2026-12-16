@@ -16,13 +16,13 @@
 const REFERERS = {
   "cdn.readdetectiveconan.com": "https://mangapill.com/",
   "cdn.asurascans.com": "https://asuracomic.net/",
-  "rx.comizy.io": "https://mangabuddy.com/",
-  "cmzcdna.site": "https://mangabuddy.com/",
-  "cmzcdnb.site": "https://mangabuddy.com/",
+  // MangaBuddy moved to comizy.io; the old mangabuddy.com referer now gets a
+  // Cloudflare 403 from these CDNs.
+  "rx.comizy.io": "https://comizy.io/",
+  "cmzcdna.site": "https://comizy.io/",
+  "cmzcdnb.site": "https://comizy.io/",
   "s.mfcdn.nl": "https://mangafire.to/",
-  "media.kitsu.app": "https://kitsu.io/",
-  "s4.anilist.co": "https://anilist.co/",
-  "comizy.io": "https://mangabuddy.com/",
+  "comizy.io": "https://comizy.io/",
 };
 
 const EDGE_TTL = 60 * 60 * 24 * 30; // 30 days

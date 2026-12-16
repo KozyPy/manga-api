@@ -18,13 +18,29 @@
 const REFERERS = {
   "cdn.readdetectiveconan.com": "https://mangapill.com/",
   "cdn.asurascans.com": "https://asuracomic.net/",
-  "rx.comizy.io": "https://mangabuddy.com/",
-  "cmzcdna.site": "https://mangabuddy.com/",
-  "cmzcdnb.site": "https://mangabuddy.com/",
+  // MangaBuddy moved to comizy.io; the old mangabuddy.com referer now gets a
+  // Cloudflare 403 from these CDNs.
+  "rx.comizy.io": "https://comizy.io/",
+  "cmzcdna.site": "https://comizy.io/",
+  "cmzcdnb.site": "https://comizy.io/",
   "s.mfcdn.nl": "https://mangafire.to/",
-  "media.kitsu.app": "https://kitsu.io/",
-  "s4.anilist.co": "https://anilist.co/",
 };
+
+/**
+ * Image hosts that serve fine as plain hotlinks: they send permissive CORS
+ * headers and need no Referer. Proxying them would only add a hop and burn
+ * proxy bandwidth, so `proxify()` leaves them alone in every mode.
+ */
+const DIRECT_HOSTS = ["s4.anilist.co", "media.kitsu.app"];
+
+function isDirect(url) {
+  try {
+    const host = new URL(url).host;
+    return DIRECT_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
 
 export function proxyMode() {
   if (process.env.IMAGE_PROXY === "false") return "off";
@@ -65,7 +81,7 @@ export function refererFor(url) {
 export function proxify(url, apiBase = "") {
   if (!url) return url;
   const mode = proxyMode();
-  if (mode === "off" || !isProxyable(url)) return url;
+  if (mode === "off" || isDirect(url) || !isProxyable(url)) return url;
 
   if (mode === "worker") {
     const base = String(process.env.IMAGE_PROXY_BASE ?? "").replace(/\/+$/, "");

@@ -1,7 +1,7 @@
 {
   "name": "manga-api",
   "version": "1.0.0",
-  "description": "Unified manga API \u2014 one clean schema over 6 sources: MangaFire, MangaPill, MangaBuddy, Asura Scans, AniList, Kitsu. Search, trending, chapters, page images.",
+  "description": "Unified manga API — one clean schema over 6 sources: MangaFire, MangaPill, MangaBuddy, Asura Scans, AniList, Kitsu. Search, trending, chapters, page images.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -13,11 +13,12 @@
     "test": "node --test test/"
   },
   "dependencies": {
-    "fastify": "^5.2.0",
+    "@fastify/compress": "^9.4.2",
     "@fastify/cors": "^10.0.1",
     "@fastify/rate-limit": "^10.2.0",
     "@fastify/swagger": "^9.4.1",
-    "@fastify/swagger-ui": "^5.2.0"
+    "@fastify/swagger-ui": "^5.2.0",
+    "fastify": "^5.2.0"
   },
   "keywords": [
     "manga",

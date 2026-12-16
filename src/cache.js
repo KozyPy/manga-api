@@ -8,28 +8,48 @@
 export class Cache {
   #store = new Map();
   #inflight = new Map();
+  #bytes = 0;
 
-  constructor({ maxEntries = 5000 } = {}) {
+  constructor({ maxEntries = 5000, maxBytes = Infinity, sizeOf = null } = {}) {
     this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes;
+    this.sizeOf = typeof sizeOf === "function" ? sizeOf : null;
+  }
+
+  #sizeOf(value) {
+    return this.sizeOf ? this.sizeOf(value) : 1;
+  }
+
+  #drop(key) {
+    const entry = this.#store.get(key);
+    if (!entry) return;
+    this.#store.delete(key);
+    this.#bytes -= entry.bytes;
   }
 
   get(key) {
     const hit = this.#store.get(key);
     if (!hit) return undefined;
     if (hit.expiresAt <= Date.now()) {
-      this.#store.delete(key);
+      this.#drop(key);
       return undefined;
     }
     return hit.value;
   }
 
   set(key, value, ttlMs) {
-    if (this.#store.size >= this.maxEntries) {
+    const bytes = this.#sizeOf(value);
+    // Never let a single oversized value blow the memory budget.
+    if (bytes > this.maxBytes) return value;
+    if (this.#store.has(key)) this.#drop(key);
+    while (this.#store.size >= this.maxEntries || this.#bytes + bytes > this.maxBytes) {
       // Cheap eviction: drop the oldest insertion.
       const oldest = this.#store.keys().next().value;
-      if (oldest !== undefined) this.#store.delete(oldest);
+      if (oldest === undefined) break;
+      this.#drop(oldest);
     }
-    this.#store.set(key, { value, expiresAt: Date.now() + ttlMs });
+    this.#store.set(key, { value, expiresAt: Date.now() + ttlMs, bytes });
+    this.#bytes += bytes;
     return value;
   }
 
@@ -60,7 +80,13 @@ export class Cache {
   }
 
   stats() {
-    return { entries: this.#store.size, inflight: this.#inflight.size, maxEntries: this.maxEntries };
+    return {
+      entries: this.#store.size,
+      inflight: this.#inflight.size,
+      maxEntries: this.maxEntries,
+      bytes: this.#bytes,
+      ...(Number.isFinite(this.maxBytes) ? { maxBytes: this.maxBytes } : {}),
+    };
   }
 }
 

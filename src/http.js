@@ -104,6 +104,7 @@ export class HttpError extends Error {
  * @param {number} [opts.timeout] ms
  * @param {Record<string,string>} [opts.headers]
  * @param {"json"|"text"|"buffer"} [opts.as]
+ * @param {boolean} [opts.rateLimited] set false to skip the per-host token bucket
  */
 export async function request(url, opts = {}) {
   const {
@@ -114,6 +115,7 @@ export async function request(url, opts = {}) {
     method = "GET",
     body,
     referer,
+    rateLimited = true,
   } = opts;
 
   const host = new URL(url).host;
@@ -133,8 +135,10 @@ export async function request(url, opts = {}) {
 
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const waitMs = bucketFor(host).take();
-    if (waitMs > 0) await sleep(waitMs);
+    if (rateLimited) {
+      const waitMs = bucketFor(host).take();
+      if (waitMs > 0) await sleep(waitMs);
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);

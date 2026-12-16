@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
+import compress from "@fastify/compress";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
 
@@ -15,6 +16,74 @@ import { resolveReadable } from "./resolve.js";
 
 const VERSION = "1.0.0";
 const cache = new Cache();
+
+/** Image bytes live in a smaller, separate cache so they cannot evict API data. */
+const IMAGE_TTL = 24 * 60 * 60_000;
+const imageCache = new Cache({
+  maxEntries: 400,
+  maxBytes: 48 * 1024 * 1024,
+  sizeOf: (value) => value.buffer?.length ?? 0,
+});
+
+/** Run at most `limit` async jobs at once; the rest queue. */
+function createLimiter(limit) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= limit || !queue.length) return;
+    active += 1;
+    const { fn, resolve, reject } = queue.shift();
+    fn().then(resolve, reject).finally(() => {
+      active -= 1;
+      next();
+    });
+  };
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
+}
+
+/** Image CDN connections are managed explicitly, not by the scrape bucket. */
+const imageLimit = createLimiter(16);
+
+/**
+ * Fetch one image through the CDN with the source's referer. Images are slow
+ * (often 3-20s TTFB on these CDNs), so one patient attempt beats two attempts
+ * that burn twice the wall clock before surfacing an error.
+ */
+async function fetchImage(raw) {
+  const referer = refererFor(raw);
+  const buffer = await imageLimit(() =>
+    request(raw, {
+      as: "buffer",
+      retries: 0,
+      timeout: 30_000,
+      // Image CDNs are not scrape targets; the HTML rate limiter would
+      // serialise a whole chapter behind 3 req/s.
+      rateLimited: false,
+      headers: {
+        accept: "image/avif,image/webp,image/png,image/jpeg,*/*",
+        ...(referer ? { referer } : {}),
+      },
+    }),
+  );
+  return { buffer, contentType: sniffImageType(buffer, raw) };
+}
+
+/**
+ * Warm the image cache for a chapter that was just requested. The reader asks
+ * for page bytes a moment after it learns the URLs; fetching them here, without
+ * the browser's 6-connections-per-origin limit, means those requests hit cache.
+ */
+function warmImages(urls, max = 20) {
+  if (proxyMode() !== "local") return;
+  for (const raw of urls.slice(0, max)) {
+    if (!isProxyable(raw) || imageCache.get(`img:${raw}`)) continue;
+    imageCache.wrap(`img:${raw}`, IMAGE_TTL, () => fetchImage(raw)).catch(() => {});
+  }
+}
 
 /**
  * Rewrite upstream image URLs into whatever proxy the current mode uses:
@@ -54,6 +123,15 @@ function originOf(req) {
   const proto = String(req.headers["x-forwarded-proto"] ?? req.protocol ?? "http").split(",")[0].trim();
   const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost").split(",")[0].trim();
   return `${proto}://${host}`;
+}
+
+/** Magic-byte sniff first, URL extension second (CDNs sometimes omit / lie). */
+function sniffImageType(buffer, url) {
+  if (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return "image/png";
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8) return "image/jpeg";
+  if (buffer.length >= 3 && buffer.toString("ascii", 0, 3) === "GIF") return "image/gif";
+  return guessImageType(url);
 }
 
 function guessImageType(url) {
@@ -97,13 +175,26 @@ async function cachedCall({ source, key, ttl, task }) {
   return { value, cached, tookMs: Date.now() - started };
 }
 
-export function buildServer(opts = {}) {
+export async function buildServer(opts = {}) {
   const app = Fastify({ logger: opts.logger ?? { level: process.env.LOG_LEVEL ?? "info" }, trustProxy: true });
 
   app.register(cors, { origin: true });
   app.register(rateLimit, {
     max: num(process.env.RATE_LIMIT_MAX, 120),
     timeWindow: "1 minute",
+  });
+  // JSON payloads (browse/latest/chapters) compress ~85%; images are already
+  // compressed binary and are skipped by content-type.
+  // Must be awaited: the plugin wires per-route compression through onRoute,
+  // so routes declared before it finishes loading would stay uncompressed.
+  await app.register(compress, { global: true, threshold: 1024 });
+
+  // Let the browser reuse recent GET responses (back/forward, tab switches).
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (req.method === "GET" && reply.statusCode === 200 && !reply.getHeader("cache-control")) {
+      reply.header("cache-control", "public, max-age=30, stale-while-revalidate=300");
+    }
+    return payload;
   });
 
   app.register(swagger, {
@@ -192,7 +283,7 @@ export function buildServer(opts = {}) {
       }
 
       const key = `img:${raw}`;
-      const hit = cache.get(key);
+      const hit = imageCache.get(key);
       if (hit) {
         return reply
           .header("content-type", hit.contentType)
@@ -202,20 +293,15 @@ export function buildServer(opts = {}) {
       }
 
       try {
-        const referer = refererFor(raw);
-        const buffer = await request(raw, {
-          as: "buffer",
-          retries: 1,
-          timeout: 25_000,
-          headers: { accept: "image/avif,image/webp,image/png,image/jpeg,*/*", ...(referer ? { referer } : {}) },
-        });
-        const contentType = guessImageType(raw);
-        cache.set(key, { buffer, contentType }, 24 * 60 * 60_000);
+        // Single-flight: concurrent requests for the same image (prefetch plus
+        // the browser) share one upstream fetch instead of racing.
+        const { value } = await imageCache.wrap(key, IMAGE_TTL, () => fetchImage(raw));
+
         return reply
-          .header("content-type", contentType)
+          .header("content-type", value.contentType)
           .header("cache-control", "public, max-age=86400, immutable")
           .header("x-cache", "MISS")
-          .send(buffer);
+          .send(value.buffer);
       } catch (err) {
         return fail(reply, err);
       }
@@ -702,6 +788,7 @@ export function buildServer(opts = {}) {
           ttl: TTL.pages,
           task: () => adapter.getPages({ chapterPath }),
         });
+        warmImages(Array.isArray(value) ? value : []);
         return envelope(withProxiedImages({ pages: value, count: value.length }, originOf(req)), { source, cached, took_ms: tookMs });
       } catch (err) {
         return fail(reply, err);
