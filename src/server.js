@@ -79,6 +79,9 @@ async function fetchImage(raw) {
  */
 function warmImages(urls, max = 20) {
   if (proxyMode() !== "local") return;
+  // Serverless instances freeze after responding, so background warming there
+  // would be killed mid-flight; the browser's own image requests do the work.
+  if (process.env.VERCEL) return;
   for (const raw of urls.slice(0, max)) {
     if (!isProxyable(raw) || imageCache.get(`img:${raw}`)) continue;
     imageCache.wrap(`img:${raw}`, IMAGE_TTL, () => fetchImage(raw)).catch(() => {});
@@ -178,7 +181,8 @@ async function cachedCall({ source, key, ttl, task }) {
 export async function buildServer(opts = {}) {
   const app = Fastify({ logger: opts.logger ?? { level: process.env.LOG_LEVEL ?? "info" }, trustProxy: true });
 
-  app.register(cors, { origin: true });
+  // "*" lets a CDN (Vercel Edge) cache one response for every origin.
+  app.register(cors, { origin: process.env.CORS_ORIGIN === "*" ? "*" : true });
   app.register(rateLimit, {
     max: num(process.env.RATE_LIMIT_MAX, 120),
     timeWindow: "1 minute",
@@ -192,7 +196,7 @@ export async function buildServer(opts = {}) {
   // Let the browser reuse recent GET responses (back/forward, tab switches).
   app.addHook("onSend", async (req, reply, payload) => {
     if (req.method === "GET" && reply.statusCode === 200 && !reply.getHeader("cache-control")) {
-      reply.header("cache-control", "public, max-age=30, stale-while-revalidate=300");
+      reply.header("cache-control", "public, max-age=30, s-maxage=30, stale-while-revalidate=300");
     }
     return payload;
   });
@@ -287,7 +291,7 @@ export async function buildServer(opts = {}) {
       if (hit) {
         return reply
           .header("content-type", hit.contentType)
-          .header("cache-control", "public, max-age=86400, immutable")
+          .header("cache-control", "public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400, immutable")
           .header("x-cache", "HIT")
           .send(hit.buffer);
       }
@@ -299,7 +303,7 @@ export async function buildServer(opts = {}) {
 
         return reply
           .header("content-type", value.contentType)
-          .header("cache-control", "public, max-age=86400, immutable")
+          .header("cache-control", "public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400, immutable")
           .header("x-cache", "MISS")
           .send(value.buffer);
       } catch (err) {

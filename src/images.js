@@ -43,8 +43,12 @@ function isDirect(url) {
 }
 
 export function proxyMode() {
-  if (process.env.IMAGE_PROXY === "false") return "off";
+  const flag = String(process.env.IMAGE_PROXY ?? "").toLowerCase();
+  if (flag === "false" || flag === "off") return "off";
   if (process.env.IMAGE_PROXY_BASE) return "worker";
+  // Explicit local mode lets a serverless deployment (Vercel) act as its own
+  // image proxy even though NODE_ENV is "production".
+  if (flag === "local") return "local";
   if (process.env.NODE_ENV === "production") return "off";
   return "local";
 }

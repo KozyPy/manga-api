@@ -115,6 +115,16 @@ test("proxyMode: local in development, off in production", () => {
   process.env.NODE_ENV = prev;
 });
 
+test("proxyMode: IMAGE_PROXY=local forces local proxy in production (Vercel)", () => {
+  delete process.env.IMAGE_PROXY_BASE;
+  const prevNode = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  process.env.IMAGE_PROXY = "local";
+  assert.equal(proxyMode(), "local");
+  delete process.env.IMAGE_PROXY;
+  process.env.NODE_ENV = prevNode;
+});
+
 test("proxyMode: IMAGE_PROXY=false disables proxying everywhere", () => {
   process.env.IMAGE_PROXY = "false";
   process.env.IMAGE_PROXY_BASE = "https://worker.example.workers.dev";
