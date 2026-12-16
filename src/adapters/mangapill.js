@@ -70,7 +70,7 @@ export const mangapill = {
   id: "mangapill",
   label: "MangaPill",
   baseUrl: BASE,
-  capabilities: { trending: false, search: true, detail: true, chapters: true, pages: true, genres: false },
+  capabilities: { trending: false, search: true, detail: true, chapters: true, pages: true, genres: false, latest: true },
 
   async search({ q, limit = 20 } = {}) {
     const html = await request(`${BASE}/search?q=${encodeURIComponent(q)}&type=&status=`, { referer: `${BASE}/` });
@@ -144,5 +144,48 @@ export const mangapill = {
       if (src) pages.push(src);
     }
     return pages;
+  },
+
+  /**
+   * Recently released chapters across the whole site. The page renders 120
+   * cards; each carries the chapter link, a chapter number badge and the
+   * parent manga link, which is enough to build a reader home feed.
+   */
+  async latest({ limit = 60 } = {}) {
+    const html = await request(`${BASE}/chapters`, { referer: `${BASE}/` });
+    const out = [];
+    const seen = new Set();
+
+    // Each card is a chapter anchor (thumbnail) followed by the chapter number
+    // anchor and the manga anchor. Match a window and pull all three links.
+    const cardRe =
+      /<a href="(\/chapters\/[^"]+)"[^>]*>([\s\S]{0,500}?)<\/a>[\s\S]{0,200}?<a href="\/chapters\/[^"]+"[^>]*>[\s\S]{0,120}?<div[^>]*>#([\d.]+)<\/div>[\s\S]{0,80}?<a href="(\/manga\/(\d+)\/([^"]+))"[^>]*>([\s\S]{0,300}?)<\/a>/g;
+    let m;
+    while ((m = cardRe.exec(html)) && out.length < limit) {
+      const [, chapterHref, inner, numberRaw, mangaHref, mangaId, slug, titleBlock] = m;
+      if (seen.has(chapterHref)) continue;
+      seen.add(chapterHref);
+
+      const img = inner.match(/<img[^>]+>/)?.[0] ?? "";
+      const cover = attr(img, "data-src") ?? attr(img, "src");
+      const title =
+        stripTags(titleBlock.match(/line-clamp-2[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "") ||
+        cleanTitle(decodeEntities(attr(img, "alt") ?? "")).replace(/\s+Chapter\s+[\d.]+$/i, "");
+      const number = Number(numberRaw);
+
+      out.push({
+        manga: toManga({ id: mangaId, slug, title, cover }),
+        chapter: chapter({
+          source: "mangapill",
+          sourceId: chapterHref,
+          mangaId: `mangapill:${mangaId}`,
+          number: Number.isFinite(number) ? number : null,
+          title: Number.isFinite(number) ? `Chapter ${number}` : null,
+          url: absoluteUrl(BASE, chapterHref),
+        }),
+      });
+    }
+
+    return out;
   },
 };

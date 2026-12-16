@@ -37,6 +37,8 @@ GET /v1/aggregate/trending?limit=30
 ## Features
 
 - **6 sources, 1 schema** — MangaFire, MangaPill, MangaBuddy, Asura Scans (content) + AniList, Kitsu (metadata).
+- **Catalog browse** — paginated, filterable AniList catalog (`/v1/browse`) for building a real front-end.
+- **Title → source resolver** — `/v1/resolve` matches a catalog title onto the reading sites that actually carry it.
 - **Cross-source dedupe** — same title from 3 sites collapses into one record with `sources[]` and `variants[]`.
 - **Full chain** — search → detail → chapters → page images.
 - **Image proxy on Cloudflare Workers** — adds the `Referer` that source CDNs demand; zero bandwidth cost on Render/Vercel.
@@ -72,7 +74,7 @@ Every response uses the same envelope:
 |---|---|---|---|---|---|---|
 | **MangaFire** | ✅ | – | – | – | – | Public JSON; detail needs a session token |
 | **MangaPill** | – | ✅ | ✅ | ✅ | ✅ | HTML; CDN needs `Referer` |
-| **MangaBuddy** | ✅ | ✅ | ✅ | ✅ | ✅ | Next.js `__NEXT_DATA__`, most stable |
+| **MangaBuddy** | ✅ | ✅ | ✅ | ✅ | ✅ | JSON API at `api.comizy.io` (full chapter list) |
 | **Asura Scans** | ✅ | ✅ | ✅ | ✅ | ✅ | Astro island props |
 | **AniList** | ✅ | ✅ | ✅ | – | – | GraphQL, metadata only |
 | **Kitsu** | – | ✅ | ✅ | – | – | JSON:API, metadata only |
@@ -243,7 +245,10 @@ Interactive OpenAPI docs are served at **`/docs`** when the server runs.
 | `GET /v1/sources` | Adapters and their capabilities |
 | `GET /v1/trending` | `source`, `days`, `limit`, `excludeGenres`, `includeGenres` |
 | `GET /v1/search` | `q`, `source` (`all` merges + dedupes), `limit` |
-| `GET /v1/genres` | Genre/theme taxonomy (`source=mangafire`) |
+| `GET /v1/genres` | Genre/theme taxonomy (`source=anilist` for the web client) |
+| `GET /v1/browse` | Paginated catalog: `page`, `perPage`, `type`, `genres`, `status`, `sort`, `search`, `year` |
+| `GET /v1/latest` | Recently released chapters across content sources |
+| `GET /v1/resolve/:source/:id` | Catalog title → `readable[]` sources that can serve chapters |
 | `GET /v1/manga/:source/:id` | Title detail |
 | `GET /v1/manga/:source/:id/chapters` | Chapter list |
 | `GET /v1/chapter/:source/:id` | Page image URLs (URL-encode the chapter path) |

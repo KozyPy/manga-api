@@ -11,6 +11,7 @@ import { mergeAll } from "./dedupe.js";
 import { envelope } from "./schema.js";
 import { proxify, proxyMode, isProxyable, allowedHosts, refererFor } from "./images.js";
 import { checkHosts } from "./imageHealth.js";
+import { resolveReadable } from "./resolve.js";
 
 const VERSION = "1.0.0";
 const cache = new Cache();
@@ -32,6 +33,8 @@ function withProxiedImages(payload, apiBase = "") {
       for (const [key, value] of Object.entries(node)) {
         if (key === "poster" && value && typeof value === "object") {
           out.poster = { small: fix(value.small), medium: fix(value.medium), large: fix(value.large) };
+        } else if ((key === "banner" || key === "cover" || key === "image") && typeof value === "string") {
+          out[key] = fix(value);
         } else if (key === "pages" && Array.isArray(value)) {
           out.pages = value.map(fix);
         } else {
@@ -245,6 +248,132 @@ export function buildServer(opts = {}) {
 
   // ------------------------------------------------------------- catalog
 
+  /**
+   * Paginated catalog browse for the web client. Backed by AniList because it
+   * is the only source with a filterable, paginated, CORS-friendly catalog;
+   * chapter/page data still comes from the scraped sources via /chapters.
+   */
+  app.get("/v1/browse", {
+    schema: {
+      tags: ["catalog"],
+      summary: "Paginated, filterable catalog browse",
+      querystring: {
+        type: "object",
+        properties: {
+          page: { type: "integer", default: 1 },
+          perPage: { type: "integer", default: 24 },
+          type: { type: "string", enum: ["manhwa", "manhua", "manga", "one_shot"] },
+          genres: { type: "string", description: "Comma separated genre names" },
+          status: { type: "string" },
+          sort: { type: "string", default: "popularity" },
+          search: { type: "string" },
+          year: { type: "integer" },
+          source: { type: "string", default: "anilist" },
+        },
+      },
+    },
+    handler: async (req, reply) => {
+      try {
+        const source = req.query?.source ?? "anilist";
+        const adapter = getAdapter(source);
+        if (!adapter.capabilities.browse) {
+          return reply.code(400).send({
+            data: null,
+            meta: { error: { code: "unsupported", message: `${source} has no browse` } },
+          });
+        }
+
+        const options = {
+          page: Math.max(1, num(req.query?.page, 1)),
+          perPage: Math.min(num(req.query?.perPage, 24), 50),
+          type: req.query?.type,
+          genres: csv(req.query?.genres),
+          status: req.query?.status,
+          sort: req.query?.sort ?? "popularity",
+          search: req.query?.search,
+          year: req.query?.year ? num(req.query.year, null) : null,
+        };
+
+        const key = `browse:${JSON.stringify(options)}`;
+        const { value, cached, tookMs } = await cachedCall({
+          source,
+          key,
+          ttl: TTL.search,
+          task: () => adapter.browse(options),
+        });
+
+        return envelope(
+          { items: withProxiedImages(value.items, originOf(req)), page: value.page },
+          { source, cached, took_ms: tookMs, count: value.items.length },
+        );
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  });
+
+  app.get("/v1/latest", {
+    schema: {
+      tags: ["catalog"],
+      summary: "Recently released chapters (site-wide)",
+      querystring: {
+        type: "object",
+        properties: { limit: { type: "integer", default: 60 } },
+      },
+    },
+    handler: async (req, reply) => {
+      try {
+        const limit = Math.min(num(req.query?.limit, 60), 120);
+        const capable = contentSources.filter((a) => a.capabilities.latest);
+        if (!capable.length) {
+          return reply.code(400).send({
+            data: null,
+            meta: { error: { code: "unsupported", message: "No source exposes a latest feed" } },
+          });
+        }
+
+        const settled = await Promise.allSettled(
+          capable.map((a) =>
+            cachedCall({
+              source: a.id,
+              key: `latest:${limit}`,
+              ttl: TTL.search,
+              task: () => a.latest({ limit }),
+            }).then((r) => r.value),
+          ),
+        );
+
+        // `latest` items are { manga, chapter } pairs, not manga records, so
+        // they are not passed through mergeAll. Dedupe by chapter id instead.
+        const seen = new Set();
+        const results = [];
+        const perSource = {};
+        settled.forEach((res, i) => {
+          const id = capable[i].id;
+          if (res.status === "fulfilled") {
+            perSource[id] = res.value.length;
+            for (const item of res.value) {
+              const key = item.chapter?.id ?? item.chapter?.url;
+              if (key && seen.has(key)) continue;
+              if (key) seen.add(key);
+              results.push(item);
+            }
+          } else {
+            perSource[id] = { error: String(res.reason?.message ?? res.reason) };
+          }
+        });
+
+        return envelope(withProxiedImages(results.slice(0, limit), originOf(req)), {
+          source: "all",
+          perSource,
+          count: results.length,
+        });
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  });
+
   app.get("/v1/trending", {
     schema: {
       tags: ["catalog"],
@@ -451,6 +580,57 @@ export function buildServer(opts = {}) {
           task: () => adapter.getManga({ id, slug: id }),
         });
         return envelope(withProxiedImages(value, originOf(req)), { source, cached, took_ms: tookMs });
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  });
+
+  /**
+   * Find which readable sources carry this title. The catalog (AniList) has
+   * metadata; reading sites have chapters. This bridges the two so the web
+   * client can show a source picker on a catalog entry.
+   */
+  app.get("/v1/resolve/:source/:id", {
+    schema: {
+      tags: ["manga"],
+      summary: "Resolve a title onto sources that can serve chapters",
+      params: {
+        type: "object",
+        required: ["source", "id"],
+        properties: { source: { type: "string" }, id: { type: "string" } },
+      },
+    },
+    handler: async (req, reply) => {
+      try {
+        const { source, id } = req.params;
+        const adapter = getAdapter(source);
+        if (!adapter.capabilities.detail) {
+          return reply.code(400).send({
+            data: null,
+            meta: { error: { code: "unsupported", message: `${source} cannot load detail` } },
+          });
+        }
+
+        const { value: record, cached: detailCached } = await cachedCall({
+          source,
+          key: `manga:${id}`,
+          ttl: TTL.manga,
+          task: () => adapter.getManga({ id, slug: id }),
+        });
+
+        const resolved = await resolveReadable(record);
+
+        return envelope(
+          withProxiedImages(
+            {
+              manga: record,
+              readable: resolved.sources,
+            },
+            originOf(req),
+          ),
+          { source, cached: detailCached, count: resolved.sources.length },
+        );
       } catch (err) {
         return fail(reply, err);
       }

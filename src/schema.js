@@ -61,7 +61,7 @@ export function manga(input = {}) {
   const sourceId = str(input.sourceId);
   const title = str(input.title) ?? "Untitled";
 
-  return {
+  const record = {
     id: `${source}:${sourceId}`,
     source,
     sourceId,
@@ -95,6 +95,20 @@ export function manga(input = {}) {
     url: str(input.url),
     sources: arr(input.sources ?? source).filter(Boolean),
   };
+
+  // Optional presentation fields. Only emitted when the adapter supplies them,
+  // so metadata-only sources like AniList can hand the web client banners,
+  // chapter counts and relations without changing the core contract.
+  if (input.banner) record.banner = str(input.banner);
+  if (input.accentColor) record.accentColor = str(input.accentColor);
+  if (input.totalChapters != null) record.totalChapters = num(input.totalChapters);
+  if (input.totalVolumes != null) record.totalVolumes = num(input.totalVolumes);
+  if (input.country) record.country = str(input.country);
+  if (input.format) record.format = str(input.format);
+  if (Array.isArray(input.relations) && input.relations.length) record.relations = input.relations;
+  if (input.rank != null) record.rank = num(input.rank);
+
+  return record;
 }
 
 export function chapter(input = {}) {
