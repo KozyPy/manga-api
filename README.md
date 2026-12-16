@@ -248,6 +248,8 @@ Interactive OpenAPI docs are served at **`/docs`** when the server runs.
 | `GET /v1/manga/:source/:id/chapters` | Chapter list |
 | `GET /v1/chapter/:source/:id` | Page image URLs (URL-encode the chapter path) |
 | `GET /v1/aggregate/trending` | Merged trending across content sources |
+| `GET /v1/image` | Local-only image proxy (`mode=local`); `404` in production |
+| `GET /v1/image-hosts` | Probe every image CDN and report reachability (`?force=true` bypasses the 10 min cache) |
 | `GET /v1/raw/mangafire/*` | Raw MangaFire public API passthrough |
 
 ### Canonical schema

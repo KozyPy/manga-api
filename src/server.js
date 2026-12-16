@@ -10,6 +10,7 @@ import { adapters, adapterList, getAdapter, describeSources, splitId, contentSou
 import { mergeAll } from "./dedupe.js";
 import { envelope } from "./schema.js";
 import { proxify, proxyMode, isProxyable, allowedHosts, refererFor } from "./images.js";
+import { checkHosts } from "./imageHealth.js";
 
 const VERSION = "1.0.0";
 const cache = new Cache();
@@ -212,6 +213,25 @@ export function buildServer(opts = {}) {
           .header("cache-control", "public, max-age=86400, immutable")
           .header("x-cache", "MISS")
           .send(buffer);
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
+  });
+
+  app.get("/v1/image-hosts", {
+    schema: {
+      tags: ["meta"],
+      summary: "Probe each image CDN and report reachability",
+      querystring: {
+        type: "object",
+        properties: { force: { type: "boolean", default: false, description: "Bypass the 10 minute result cache" } },
+      },
+    },
+    handler: async (req, reply) => {
+      try {
+        const result = await checkHosts({ force: Boolean(req.query?.force) });
+        return envelope(result, { source: "probe", cached: !req.query?.force });
       } catch (err) {
         return fail(reply, err);
       }
