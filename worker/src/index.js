@@ -167,7 +167,7 @@ export default {
     if (url.pathname === "/health" || url.pathname === "/") {
       return json({
         status: "ok",
-        service: "mangashelf-image-proxy",
+        service: "manga-api-image-proxy",
         allowed_hosts: Object.keys(REFERERS),
         edge_ttl_s: EDGE_TTL,
         max_bytes: MAX_BYTES,

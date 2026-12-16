@@ -1,10 +1,12 @@
 {
-  "name": "mangashelf",
+  "name": "manga-api",
   "version": "1.0.0",
-  "description": "Unified, normalized manga API that aggregates multiple public sources behind one clean schema.",
+  "description": "Unified manga API \u2014 one clean schema over 6 sources: MangaFire, MangaPill, MangaBuddy, Asura Scans, AniList, Kitsu. Search, trending, chapters, page images.",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
@@ -16,5 +18,32 @@
     "@fastify/rate-limit": "^10.2.0",
     "@fastify/swagger": "^9.4.1",
     "@fastify/swagger-ui": "^5.2.0"
-  }
+  },
+  "keywords": [
+    "manga",
+    "manga-api",
+    "manga-scraper",
+    "manhwa",
+    "manhua",
+    "mangafire",
+    "mangapill",
+    "mangabuddy",
+    "asura-scans",
+    "anilist",
+    "kitsu",
+    "fastify",
+    "nodejs",
+    "scraper",
+    "api",
+    "cloudflare-worker"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KozyPy/manga-api.git"
+  },
+  "homepage": "https://github.com/KozyPy/manga-api#readme",
+  "bugs": {
+    "url": "https://github.com/KozyPy/manga-api/issues"
+  },
+  "author": "KozyPy"
 }

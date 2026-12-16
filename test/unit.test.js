@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { manga, chapter, normalizeTitle, poster } from "../src/schema.js";
 import { mergeAll } from "../src/dedupe.js";
 import { decodeEntities, stripTags, parseAstroProps } from "../src/html.js";
-import { proxify, isProxyable } from "../src/images.js";
+import { proxify, isProxyable, proxyMode } from "../src/images.js";
 
 test("manga normalizes fields and builds a composite id", () => {
   const record = manga({
@@ -94,14 +94,53 @@ test("image proxy allowlists known CDN hosts", () => {
   assert.equal(isProxyable("https://example.com/x.webp"), false);
 });
 
-test("proxify leaves URLs untouched when no worker is configured", () => {
+test("proxyMode: worker when IMAGE_PROXY_BASE is set", () => {
+  process.env.IMAGE_PROXY_BASE = "https://worker.example.workers.dev";
+  delete process.env.IMAGE_PROXY;
+  assert.equal(proxyMode(), "worker");
   delete process.env.IMAGE_PROXY_BASE;
-  assert.equal(proxify("https://cdn.readdetectiveconan.com/file/x.webp"), "https://cdn.readdetectiveconan.com/file/x.webp");
 });
 
-test("proxify rewrites allowlisted hosts when a worker is configured", () => {
+test("proxyMode: local in development, off in production", () => {
+  delete process.env.IMAGE_PROXY_BASE;
+  delete process.env.IMAGE_PROXY;
+
+  const prev = process.env.NODE_ENV;
+  delete process.env.NODE_ENV;
+  assert.equal(proxyMode(), "local");
+
+  process.env.NODE_ENV = "production";
+  assert.equal(proxyMode(), "off");
+
+  process.env.NODE_ENV = prev;
+});
+
+test("proxyMode: IMAGE_PROXY=false disables proxying everywhere", () => {
+  process.env.IMAGE_PROXY = "false";
+  process.env.IMAGE_PROXY_BASE = "https://worker.example.workers.dev";
+  assert.equal(proxyMode(), "off");
+  delete process.env.IMAGE_PROXY;
+  delete process.env.IMAGE_PROXY_BASE;
+});
+
+test("proxify in local mode points at this API's /v1/image", () => {
+  delete process.env.IMAGE_PROXY_BASE;
+  delete process.env.IMAGE_PROXY;
+  const out = proxify("https://cdn.readdetectiveconan.com/file/x.webp", "http://localhost:3000");
+  assert.ok(out.startsWith("http://localhost:3000/v1/image?url="), out);
+});
+
+test("proxify in worker mode points at the worker", () => {
   process.env.IMAGE_PROXY_BASE = "https://worker.example.workers.dev/";
-  const out = proxify("https://cdn.readdetectiveconan.com/file/x.webp");
-  assert.ok(out.startsWith("https://worker.example.workers.dev/img?url="));
+  const out = proxify("https://cdn.readdetectiveconan.com/file/x.webp", "http://localhost:3000");
+  assert.ok(out.startsWith("https://worker.example.workers.dev/img?url="), out);
+  delete process.env.IMAGE_PROXY_BASE;
+});
+
+test("proxify leaves unknown hosts alone in every mode", () => {
+  const url = "https://example.com/x.png";
+  assert.equal(proxify(url, "http://localhost:3000"), url);
+  process.env.IMAGE_PROXY_BASE = "https://worker.example.workers.dev";
+  assert.equal(proxify(url, "http://localhost:3000"), url);
   delete process.env.IMAGE_PROXY_BASE;
 });

@@ -9,20 +9,20 @@ import { health, request } from "./http.js";
 import { adapters, adapterList, getAdapter, describeSources, splitId, contentSources } from "./registry.js";
 import { mergeAll } from "./dedupe.js";
 import { envelope } from "./schema.js";
-import { proxify, proxyEnabled, isProxyable, allowedHosts, proxyBase } from "./images.js";
+import { proxify, proxyMode, isProxyable, allowedHosts, refererFor } from "./images.js";
 
 const VERSION = "1.0.0";
 const cache = new Cache();
 
 /**
- * Route known image CDN URLs through the Cloudflare Worker proxy (see
- * worker/src/index.js). The API itself never serves image bytes, so bandwidth
- * on Render/Vercel stays small.
+ * Rewrite upstream image URLs into whatever proxy the current mode uses:
+ * the Cloudflare Worker in production (mode "worker"), this API's own
+ * /v1/image endpoint during local development (mode "local"), or nothing.
  */
-function withProxiedImages(payload) {
-  if (!proxyEnabled()) return payload;
+function withProxiedImages(payload, apiBase = "") {
+  if (proxyMode() === "off") return payload;
 
-  const fix = (url) => (typeof url === "string" ? proxify(url) : url);
+  const fix = (url) => (typeof url === "string" ? proxify(url, apiBase) : url);
 
   const walk = (node) => {
     if (Array.isArray(node)) return node.map(walk);
@@ -43,6 +43,23 @@ function withProxiedImages(payload) {
   };
 
   return walk(payload);
+}
+
+/** Origin of this API, used to build local-mode image URLs. */
+function originOf(req) {
+  const proto = String(req.headers["x-forwarded-proto"] ?? req.protocol ?? "http").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost").split(",")[0].trim();
+  return `${proto}://${host}`;
+}
+
+function guessImageType(url) {
+  const ext = String(url).split("?")[0].split(".").pop()?.toLowerCase();
+  if (ext === "png") return "image/png";
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "webp") return "image/webp";
+  if (ext === "gif") return "image/gif";
+  if (ext === "avif") return "image/avif";
+  return "application/octet-stream";
 }
 
 /** Turn any thrown error into a consistent error envelope. */
@@ -116,9 +133,89 @@ export function buildServer(opts = {}) {
       status: "ok",
       version: VERSION,
       uptime_s: Math.round(process.uptime()),
+      image_proxy: {
+        mode: proxyMode(),
+        // Never leak the worker hostname; just say whether one is configured.
+        worker_configured: Boolean(process.env.IMAGE_PROXY_BASE),
+      },
       cache: cache.stats(),
       upstream: health(),
     }),
+  });
+
+  app.get("/v1/image", {
+    schema: {
+      tags: ["meta"],
+      summary: "Local-only image proxy (dev). Production uses the Cloudflare Worker instead.",
+      querystring: {
+        type: "object",
+        required: ["url"],
+        properties: { url: { type: "string", description: "Absolute image URL from a known source CDN" } },
+      },
+    },
+    handler: async (req, reply) => {
+      // In production this route stays shut: image bytes must come from the
+      // Cloudflare Worker so Render/Vercel egress is not spent on them.
+      if (proxyMode() !== "local") {
+        return reply.code(404).send({
+          data: null,
+          meta: {
+            error: {
+              code: "image_proxy_disabled",
+              message:
+                proxyMode() === "worker"
+                  ? "Images are served by the configured Cloudflare Worker; this route is off."
+                  : "Local image proxy is disabled in production. Set IMAGE_PROXY_BASE to your Cloudflare Worker.",
+            },
+          },
+        });
+      }
+
+      const raw = String(req.query?.url ?? "");
+      if (!/^https?:\/\//i.test(raw)) {
+        return reply.code(400).send({ data: null, meta: { error: { code: "invalid_url", message: "url must be absolute" } } });
+      }
+      if (!isProxyable(raw)) {
+        return reply.code(403).send({
+          data: null,
+          meta: {
+            error: {
+              code: "host_not_allowed",
+              message: `Only these image hosts are proxied: ${allowedHosts().join(", ")}`,
+            },
+          },
+        });
+      }
+
+      const key = `img:${raw}`;
+      const hit = cache.get(key);
+      if (hit) {
+        return reply
+          .header("content-type", hit.contentType)
+          .header("cache-control", "public, max-age=86400, immutable")
+          .header("x-cache", "HIT")
+          .send(hit.buffer);
+      }
+
+      try {
+        const referer = refererFor(raw);
+        const buffer = await request(raw, {
+          as: "buffer",
+          retries: 1,
+          timeout: 25_000,
+          headers: { accept: "image/avif,image/webp,image/png,image/jpeg,*/*", ...(referer ? { referer } : {}) },
+        });
+        const contentType = guessImageType(raw);
+        cache.set(key, { buffer, contentType }, 24 * 60 * 60_000);
+        return reply
+          .header("content-type", contentType)
+          .header("cache-control", "public, max-age=86400, immutable")
+          .header("x-cache", "MISS")
+          .send(buffer);
+      } catch (err) {
+        return fail(reply, err);
+      }
+    },
   });
 
   app.get("/v1/sources", {
@@ -176,7 +273,7 @@ export function buildServer(opts = {}) {
             }
           });
 
-          return envelope(withProxiedImages(mergeAll(merged).slice(0, limit)), {
+          return envelope(withProxiedImages(mergeAll(merged).slice(0, limit), originOf(req)), {
             source: "all",
             perSource,
             cached: false,
@@ -199,7 +296,7 @@ export function buildServer(opts = {}) {
           task: () => adapter.trending({ days, limit, excludeGenres, includeGenres }),
         });
 
-        return envelope(withProxiedImages(value), { source, cached, took_ms: tookMs, count: value.length });
+        return envelope(withProxiedImages(value, originOf(req)), { source, cached, took_ms: tookMs, count: value.length });
       } catch (err) {
         return fail(reply, err);
       }
@@ -243,7 +340,7 @@ export function buildServer(opts = {}) {
             ttl: TTL.search,
             task: () => adapter.search({ q, limit }),
           });
-          return envelope(withProxiedImages(value), { source, cached, took_ms: tookMs, count: value.length });
+          return envelope(withProxiedImages(value, originOf(req)), { source, cached, took_ms: tookMs, count: value.length });
         }
 
         const capable = adapterList.filter((a) => a.capabilities.search);
@@ -270,7 +367,7 @@ export function buildServer(opts = {}) {
           }
         });
 
-        return envelope(withProxiedImages(mergeAll(merged).slice(0, limit)), { source: "all", perSource, query: q });
+        return envelope(withProxiedImages(mergeAll(merged).slice(0, limit), originOf(req)), { source: "all", perSource, query: q });
       } catch (err) {
         return fail(reply, err);
       }
@@ -295,7 +392,7 @@ export function buildServer(opts = {}) {
           ttl: TTL.meta,
           task: () => adapter.genres(),
         });
-        return envelope(withProxiedImages(value), { source, cached, took_ms: tookMs });
+        return envelope(withProxiedImages(value, originOf(req)), { source, cached, took_ms: tookMs });
       } catch (err) {
         return fail(reply, err);
       }
@@ -333,7 +430,7 @@ export function buildServer(opts = {}) {
           ttl: TTL.manga,
           task: () => adapter.getManga({ id, slug: id }),
         });
-        return envelope(withProxiedImages(value), { source, cached, took_ms: tookMs });
+        return envelope(withProxiedImages(value, originOf(req)), { source, cached, took_ms: tookMs });
       } catch (err) {
         return fail(reply, err);
       }
@@ -366,7 +463,7 @@ export function buildServer(opts = {}) {
           ttl: TTL.chapters,
           task: () => adapter.getChapters({ id, slug: id }),
         });
-        return envelope(withProxiedImages(value), { source, cached, took_ms: tookMs, count: value.length });
+        return envelope(withProxiedImages(value, originOf(req)), { source, cached, took_ms: tookMs, count: value.length });
       } catch (err) {
         return fail(reply, err);
       }
@@ -405,7 +502,7 @@ export function buildServer(opts = {}) {
           ttl: TTL.pages,
           task: () => adapter.getPages({ chapterPath }),
         });
-        return envelope(withProxiedImages({ pages: value, count: value.length }), { source, cached, took_ms: tookMs });
+        return envelope(withProxiedImages({ pages: value, count: value.length }, originOf(req)), { source, cached, took_ms: tookMs });
       } catch (err) {
         return fail(reply, err);
       }
@@ -453,7 +550,7 @@ export function buildServer(opts = {}) {
         });
 
         const deduped = mergeAll(merged).slice(0, limit);
-        return envelope(withProxiedImages(deduped), { source: "aggregate", perSource, count: deduped.length });
+        return envelope(withProxiedImages(deduped, originOf(req)), { source: "aggregate", perSource, count: deduped.length });
       } catch (err) {
         return fail(reply, err);
       }

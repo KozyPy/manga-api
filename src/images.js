@@ -1,13 +1,18 @@
 /**
- * Image URL rewriting.
+ * Image proxy selection.
  *
- * Images are NOT proxied by this API — Render/Vercel egress would be eaten by
- * page bytes. Instead every image URL is rewritten to the Cloudflare Worker
- * proxy, which adds the Referer each source CDN requires and caches at the
- * edge for 30 days.
+ * Three modes, resolved at request time:
  *
- *   IMAGE_PROXY_BASE=https://mangashelf-image-proxy.<account>.workers.dev
- *   IMAGE_PROXY=false   -> leave upstream URLs untouched
+ *   worker  IMAGE_PROXY_BASE is set -> rewrite image URLs to your Cloudflare
+ *           Worker (worker/src/index.js). This is the production path: image
+ *           bytes never touch Render/Vercel egress.
+ *
+ *   local   No IMAGE_PROXY_BASE and NODE_ENV !== "production" -> the API serves
+ *           images itself at GET /v1/image. Works out of the box for local dev.
+ *
+ *   off     IMAGE_PROXY=false, or production without a worker -> raw upstream
+ *           URLs are returned unchanged. MangaPill covers will 403 in a browser
+ *           until you deploy the worker and set IMAGE_PROXY_BASE.
  */
 
 const REFERERS = {
@@ -21,16 +26,14 @@ const REFERERS = {
   "s4.anilist.co": "https://anilist.co/",
 };
 
-export function proxyBase() {
-  const value = process.env.IMAGE_PROXY_BASE ?? "";
-  return value.replace(/\/+$/, "");
+export function proxyMode() {
+  if (process.env.IMAGE_PROXY === "false") return "off";
+  if (process.env.IMAGE_PROXY_BASE) return "worker";
+  if (process.env.NODE_ENV === "production") return "off";
+  return "local";
 }
 
-export function proxyEnabled() {
-  return process.env.IMAGE_PROXY !== "false" && proxyBase() !== "";
-}
-
-/** Hosts we know require a Referer (or are safe to serve from the worker). */
+/** Hosts that need (or are safe to serve with) a source Referer. */
 export function isProxyable(url) {
   try {
     const host = new URL(url).host;
@@ -41,10 +44,41 @@ export function isProxyable(url) {
   }
 }
 
-/** Build the worker URL for an image, or return the original if unavailable. */
-export function proxify(url) {
-  if (!url || !proxyEnabled() || !isProxyable(url)) return url;
-  return `${proxyBase()}/img?url=${encodeURIComponent(url)}`;
+export function refererFor(url) {
+  try {
+    const host = new URL(url).host;
+    if (REFERERS[host]) return REFERERS[host];
+    for (const [allowed, referer] of Object.entries(REFERERS)) {
+      if (host.endsWith(`.${allowed}`)) return referer;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build the public image URL for an upstream image.
+ * @param {string} url      upstream image URL
+ * @param {string} apiBase  origin of this API, used in local mode
+ */
+export function proxify(url, apiBase = "") {
+  if (!url) return url;
+  const mode = proxyMode();
+  if (mode === "off" || !isProxyable(url)) return url;
+
+  if (mode === "worker") {
+    const base = String(process.env.IMAGE_PROXY_BASE ?? "").replace(/\/+$/, "");
+    return `${base}/img?url=${encodeURIComponent(url)}`;
+  }
+
+  // local mode: this API serves the bytes
+  if (!apiBase) return url;
+  return `${apiBase.replace(/\/+$/, "")}/v1/image?url=${encodeURIComponent(url)}`;
+}
+
+export function proxyBase() {
+  return String(process.env.IMAGE_PROXY_BASE ?? "").replace(/\/+$/, "");
 }
 
 export function allowedHosts() {

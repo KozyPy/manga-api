@@ -1,6 +1,29 @@
-# MangaShelf API
+# Manga API — Unified Manga REST API
 
-One clean, normalized JSON API over several public manga sources. Chapter and page data is scraped from reading sites; AniList and Kitsu add metadata, ratings, and cross-source identity.
+[![CI](https://github.com/KozyPy/manga-api/actions/workflows/ci.yml/badge.svg)](https://github.com/KozyPy/manga-api/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](package.json)
+[![Fastify](https://img.shields.io/badge/fastify-v5-black)](https://fastify.dev)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-blue.svg)](CONTRIBUTING.md)
+[![Stars](https://img.shields.io/github/stars/KozyPy/manga-api?style=social)](https://github.com/KozyPy/manga-api/stargazers)
+
+> **One clean, normalized JSON API over 6 manga sources.** Search, trending, title detail, chapter lists and page images — all behind a single schema. Chapter/page data is scraped from reading sites; AniList and Kitsu add metadata, ratings and cross-source identity.
+
+**Keywords:** manga API · manga scraper · manga REST API · manhwa · manhua · MangaFire · MangaPill · MangaBuddy · Asura Scans · AniList · Kitsu · Node.js · Fastify · Cloudflare Worker
+
+```bash
+# Try it locally in 30 seconds
+git clone https://github.com/KozyPy/manga-api.git
+cd manga-api && npm install && npm start
+# → http://localhost:3000  ·  docs at /docs
+```
+
+```bash
+curl "http://localhost:3000/v1/search?q=solo+leveling&source=all"
+curl "http://localhost:3000/v1/trending?limit=10&excludeGenres=7,268929"
+curl "http://localhost:3000/v1/manga/mangapill/2"
+curl "http://localhost:3000/v1/manga/mangapill/2/chapters"
+```
 
 ```
 GET /v1/trending?days=1&limit=30&excludeGenres=7,268929
@@ -10,6 +33,29 @@ GET /v1/manga/mangapill/2/chapters
 GET /v1/chapter/mangapill/%2Fchapters%2F2-11201000%2Fone-piece-chapter-1201
 GET /v1/aggregate/trending?limit=30
 ```
+
+## Features
+
+- **6 sources, 1 schema** — MangaFire, MangaPill, MangaBuddy, Asura Scans (content) + AniList, Kitsu (metadata).
+- **Cross-source dedupe** — same title from 3 sites collapses into one record with `sources[]` and `variants[]`.
+- **Full chain** — search → detail → chapters → page images.
+- **Image proxy on Cloudflare Workers** — adds the `Referer` that source CDNs demand; zero bandwidth cost on Render/Vercel.
+- **Built to degrade** — per-host rate limits, retries with backoff, circuit breaker, TTL cache with single-flight.
+- **OpenAPI docs** — Swagger UI at `/docs`, typed schemas for every route.
+- **Deploy anywhere** — Render, Vercel, Docker, Fly.io. MIT licensed.
+
+## Contents
+
+- [Sources](#sources)
+- [Why a separate image proxy](#why-a-separate-image-proxy)
+- [Deploy the image proxy (Cloudflare Worker)](#deploy-the-image-proxy-cloudflare-worker)
+- [Deploy the API (Render)](#deploy-the-api-render)
+- [Deploy the API (Vercel)](#deploy-the-api-vercel)
+- [Docker](#docker-self-host--flyio--railway)
+- [Local development](#local-development)
+- [API reference](#api-reference)
+- [Operational notes](#operational-notes)
+- [Contributing](#contributing)
 
 Every response uses the same envelope:
 
@@ -53,27 +99,49 @@ API response poster URL
 
 Set `IMAGE_PROXY_BASE` to your worker URL. Without it, raw upstream URLs are returned (and MangaPill covers will 403 in a browser).
 
+## Image proxy modes
+
+The API picks a mode automatically, so local development needs no setup:
+
+| Mode | When | Behaviour |
+|---|---|---|
+| **local** | no `IMAGE_PROXY_BASE`, `NODE_ENV` not `production` | API serves images itself at `GET /v1/image` (with the right `Referer`, 24 h cache) |
+| **worker** | `IMAGE_PROXY_BASE` is set | URLs rewritten to your Cloudflare Worker; API never touches image bytes |
+| **off** | `IMAGE_PROXY=false`, or production with no worker | raw upstream URLs returned |
+
+```bash
+# Local: nothing to configure, images just work
+npm start
+curl http://localhost:3000/health          # -> "image_proxy": { "mode": "local" }
+
+# Production: point at your worker
+IMAGE_PROXY_BASE=https://manga-api-image-proxy.you.workers.dev NODE_ENV=production npm start
+# -> "image_proxy": { "mode": "worker", "worker_configured": true }
+```
+
+`/v1/image` returns `404` outside local mode on purpose — in production image bytes must come from Cloudflare, not from your Render/Vercel egress.
+
 ---
 
 ## Deploy the image proxy (Cloudflare Worker)
 
-You need a free Cloudflare account. **No credit card required** for Workers' free tier (100k requests/day).
+You need a free Cloudflare account. **No credit card required** for Workers' free tier (100k requests/day). Pick either path — both deploy the same [`worker/src/index.js`](worker/src/index.js).
 
-### Option A — Dashboard (no CLI)
+### Option A — Dashboard (no CLI, ~2 minutes)
 
 1. Go to <https://dash.cloudflare.com> → **Workers & Pages** → **Create** → **Worker**.
-2. Name it `mangashelf-image-proxy` → **Deploy**.
+2. Name it `manga-api-image-proxy` → **Deploy**.
 3. Click **Edit code**, delete the sample, paste the entire contents of [`worker/src/index.js`](worker/src/index.js).
 4. **Deploy** again.
-5. Copy the URL shown, e.g. `https://mangashelf-image-proxy.your-name.workers.dev`.
+5. Copy the URL shown, e.g. `https://manga-api-image-proxy.your-name.workers.dev`.
 6. Test it:
 
 ```bash
-curl -I "https://mangashelf-image-proxy.your-name.workers.dev/health"
-curl -o test.webp "https://mangashelf-image-proxy.your-name.workers.dev/img?url=https%3A%2F%2Fcdn.readdetectiveconan.com%2Ffile%2Fmangapill%2Fi%2F2.webp"
+curl -I "https://manga-api-image-proxy.your-name.workers.dev/health"
+curl -o test.webp "https://manga-api-image-proxy.your-name.workers.dev/img?url=https%3A%2F%2Fcdn.readdetectiveconan.com%2Ffile%2Fmangapill%2Fi%2F2.webp"
 ```
 
-`test.webp` should be a real image, not HTML.
+`test.webp` should be a real image, not HTML. Then set `IMAGE_PROXY_BASE` on your API host to that URL.
 
 ### Option B — Wrangler CLI
 
@@ -85,6 +153,17 @@ wrangler deploy                     # prints the workers.dev URL
 ```
 
 `worker/wrangler.toml` already has the name and entry point. To use a custom domain, add a route in the dashboard under **Triggers → Custom Domains**.
+
+> **Note:** `wrangler` needs the `workerd` native binary, which is not available on Termux/Android or some restricted sandboxes. If `wrangler deploy` fails with a `workerd` error, use Option A.
+
+### Verify the worker
+
+```bash
+BASE=https://manga-api-image-proxy.your-name.workers.dev
+curl -s "$BASE/health"                     # JSON with allowed_hosts
+curl -sI "$BASE/img?url=https%3A%2F%2Fcdn.asurascans.com%2Fasura-images%2Fcovers%2Ftest.webp" | head -3
+# expect: HTTP/2 200, content-type: image/webp, x-cache: MISS then HIT on repeat
+```
 
 ### Optional hardening
 
@@ -110,13 +189,16 @@ The worker already allowlists upstream image hosts in its `REFERERS` map. Anythi
 4. Environment:
 
 ```
-IMAGE_PROXY_BASE=https://mangashelf-image-proxy.your-name.workers.dev
 NODE_ENV=production
+IMAGE_PROXY_BASE=https://manga-api-image-proxy.your-name.workers.dev
 LOG_LEVEL=info
 RATE_LIMIT_MAX=120
 ```
 
 5. Deploy. Your API is at `https://<service>.onrender.com`.
+6. Confirm the mode: `curl https://<service>.onrender.com/health` → `"image_proxy": { "mode": "worker", "worker_configured": true }`.
+
+> `NODE_ENV=production` without `IMAGE_PROXY_BASE` falls back to mode `off`: the API works, but MangaPill covers will 403 in a browser. Deploy the worker first, then set the variable.
 
 > Free Render instances sleep after inactivity; the first request after idle takes ~30 s. The in-memory cache is cold on wake, which only affects latency.
 
@@ -132,10 +214,10 @@ If you deploy the API to Vercel, remember each cold start has an empty cache, an
 ### Docker (self-host / Fly.io / Railway)
 
 ```bash
-docker build -t mangashelf .
+docker build -t manga-api .
 docker run -p 3000:3000 \
-  -e IMAGE_PROXY_BASE=https://mangashelf-image-proxy.your-name.workers.dev \
-  mangashelf
+  -e IMAGE_PROXY_BASE=https://manga-api-image-proxy.your-name.workers.dev \
+  manga-api
 ```
 
 ---
