@@ -1,0 +1,9 @@
+node_modules
+test
+worker
+server.log
+.server.pid
+.env
+.env.*
+!.env.example
+.git
