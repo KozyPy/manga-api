@@ -1,0 +1,8 @@
+name = "mangashelf-image-proxy"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Workers Cache is used via the Cache API; no extra bindings required.
+# Optional: restrict which origins may embed these images.
+# [vars]
+# ALLOWED_ORIGINS = "https://your-frontend.vercel.app"

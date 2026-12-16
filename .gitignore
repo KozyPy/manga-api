@@ -1,0 +1,16 @@
+# Files that should never be published.
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+coverage/
+dist/
+.server.pid
+test/*.local.*
+worker/.wrangler/
+worker/node_modules/
+
+# local dev helper
+/dev.sh
