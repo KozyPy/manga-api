@@ -131,32 +131,32 @@ export const mangabuddy = {
   },
 
   async getManga({ slug, id }) {
-    // The API keys titles by their opaque id, but routes and links carry the
-    // slug. Resolve slug -> id via search, then load the full record.
-    let titleId = id && /^[A-Za-z0-9]+$/.test(String(id)) && id !== slug ? id : null;
-    let fallback = null;
-    if (!titleId) {
-      const clean = String(slug ?? "").replace(/^\//, "");
-      const data = await apiGet(`/titles/search?q=${encodeURIComponent(clean.replace(/-/g, " "))}`);
-      const items = itemsOf(data);
-      const exact = items.find((it) => it.slug === clean || it.url === `/${clean}`);
-      const pick = exact ?? items[0];
-      if (!pick) {
-        const err = new Error(`mangabuddy: no title for ${slug}`);
-        err.statusCode = 404;
-        throw err;
+    // Detail routes carry the source id (an opaque alphanumeric token, e.g.
+    // "njZEE65q") while browse/chapter links may carry the slug. Try the id
+    // endpoint first; slugs such as "solo-leveling" contain a hyphen and skip
+    // straight to the search fallback.
+    const clean = String(slug ?? id ?? "").replace(/^\/+/, "");
+    const candidateId = id != null ? String(id) : "";
+
+    if (/^[A-Za-z0-9]+$/.test(candidateId)) {
+      try {
+        const data = await apiGet(`/titles/${encodeURIComponent(candidateId)}`);
+        return toManga(data.title ?? data);
+      } catch {
+        /* not an id — fall through to a slug search */
       }
-      titleId = pick.id;
-      fallback = pick;
     }
 
-    try {
-      const data = await apiGet(`/titles/${encodeURIComponent(titleId)}`);
-      return toManga(data.title ?? data);
-    } catch (err) {
-      if (fallback) return toManga(fallback);
+    const data = await apiGet(`/titles/search?q=${encodeURIComponent(clean.replace(/-/g, " "))}`);
+    const items = itemsOf(data);
+    const exact = items.find((it) => it.slug === clean || it.url === `/${clean}`);
+    const pick = exact ?? items[0];
+    if (!pick) {
+      const err = new Error(`mangabuddy: no title for ${clean || id}`);
+      err.statusCode = 404;
       throw err;
     }
+    return toManga(pick);
   },
 
   async getChapters({ slug, id }) {
